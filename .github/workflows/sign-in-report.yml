@@ -1,0 +1,65 @@
+# Reads the sign-in log of both builds. Read only: one SELECT per database, nothing is deployed.
+# The repository is public and the log is personal data, so nothing is printed and the
+# export is encrypted to a one-off certificate before it is uploaded (kept one day).
+name: Sign-in report (read only)
+
+on:
+  push:
+    branches: [ops/sign-in-report]
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read and encrypt
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          umask 077
+          W="$RUNNER_TEMP/w"; mkdir -p "$W/out"; cd "$W"
+          cat > cert.pem <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIID+TCCAmGgAwIBAgIUVZCp+OpHCZ4js3iCar42eGhclUkwDQYJKoZIhvcNAQEL
+          BQAwDDEKMAgGA1UEAwwBeDAeFw0yNjEyMjMxNjE4NTVaFw0yNjEyMjgxNjE4NTVa
+          MAwxCjAIBgNVBAMMAXgwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDN
+          mkT04FNiib8rgjZ5RV/R2SYGKBDaWEErTmuhosrr2sVqbx3FV3zxZr1l0yUoS1rY
+          5t/QZSeG6/uGYPeNzw4MtM6Sf2gF78M64gdgV0O4cuaQBfeN9ZJ28KstZQOvydU/
+          lhsbi9FQe0Pg997lqz2lR9266zExJks6Ob8cUL7LMCqXCBFoOWzR1MQdP6RRzYTs
+          zex7GNmCelmkN/ljN+00i2LkkbP4MSZNKxT/gRHwMnbzY/3z+6Pvlv55aW8e2vdC
+          fejeEuFsOWOnoacRIFt3RfpQCxmEp7MELrqTCx2iXrr/taWNk03pVHd/MdAj6/Pw
+          twAo+QWuzch3YrmzQmSurdssF99UzEp21DNkXrVTFeh6RpbCu4vCu3UeoE3uMngk
+          6j4f5IH+MR6W6Sq0m++C44D91mZBd1MtMzEpX1wrc39zIbMNqJRf3wMpUkvtsqYc
+          /NhlJlQCtIQMZ+jLsWTH6rCni8SiRXu+1AlIp0nLR0pe+Yl+gv2u+UgS1LrfL+sC
+          AwEAAaNTMFEwHQYDVR0OBBYEFJktLp+Dk/ATxM6Y24dPDLfrpJMRMB8GA1UdIwQY
+          MBaAFJktLp+Dk/ATxM6Y24dPDLfrpJMRMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZI
+          hvcNAQELBQADggGBABHmL9Ge0sKYHIONf2UW3ZTpUiL7/Dnv9JjFk/U200YKM8Cr
+          qBUMxJMtNP7vWaCM+NfV8GAakwAU+vU/YmtfQJtfB4i+otklZklUc4Ax/PCOTaeS
+          WcG2Ryj2a3SgoRTQefmdB71UW3P5UAC8JNh6+vQSRToHOex6vaMnfTugCc0U/joe
+          ohk02P5O3jvsHjO4vqilzUcDLrF0axGApuon0M3UHKkPbDaZWWi66F43bUH1vlkQ
+          ZHKUdVupmAOmdNaOVQDKekQJ2wvJO+OthtDu8pGEMeL+4dL3XK3q04rhiQGCgo1l
+          i/MGm/CekEhWprXfuYxEgWkfh//rYeRoF8bQUx28CqtJy3ds2jBA8AuZtidO9Q0L
+          Vsd5T6jNSPII/fLGSOGNTop8gVYMZLU4DMmh0F23WpP7mQhkMs83VyqAhvzpmUEg
+          UQ+9Yjsze2AKYUZHyG8KKFK+Gplcdw3ElW7gAMSVvfPkdpkSkCEm51a8dSbP2sFX
+          4CYMI8f6Nuuku67iQA==
+          -----END CERTIFICATE-----
+          CERT
+          for DB in verigence-vineeti verigence-vineeti-hyundai; do
+            npx --yes wrangler@4.150.0 d1 execute "$DB" --remote --json --command "SELECT s.at, s.name, s.role, s.mobile, s.outcome, s.ip, s.country, s.client, s.user_agent, t.name AS dealership FROM sign_ins s LEFT JOIN tenants t ON t.id = s.tenant_id ORDER BY s.at" > "$DB.json" 2> err.txt || { echo "Read failed for $DB"; exit 1; }
+            openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$DB.json" -out "out/$DB.cms" cert.pem
+            rm "$DB.json"; echo "$DB: read and encrypted"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sign-ins-encrypted
+          path: ${{ runner.temp }}/w/out/
+          retention-days: 1
